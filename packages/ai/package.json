@@ -1,0 +1,31 @@
+{
+  "name": "@freeman/ai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "AI provider abstraction. AI explains what the analytics engines already computed — it is never the source of a number. See docs/07-ai-architecture.md.",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rimraf dist",
+    "lint": "eslint ."
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.9",
+    "rimraf": "^6.0.1",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

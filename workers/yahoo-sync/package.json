@@ -1,0 +1,32 @@
+{
+  "name": "@freeman/worker-yahoo-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Polls Yahoo Fantasy for league/roster/transaction/draft/keeper changes. See docs/08-data-ingestion-architecture.md and docs/09-background-workers.md.",
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "dotenv -e ../../.env -- tsx watch src/index.ts",
+    "start": "dotenv -e ../../.env -- node --enable-source-maps dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "rimraf dist",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "@freeman/database": "workspace:*",
+    "@freeman/domain": "workspace:*",
+    "bullmq": "^5.34.0",
+    "ioredis": "^5.4.2",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.9",
+    "dotenv-cli": "^7.4.4",
+    "rimraf": "^6.0.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

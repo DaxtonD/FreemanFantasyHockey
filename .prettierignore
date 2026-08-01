@@ -1,0 +1,7 @@
+dist
+build
+.angular
+.turbo
+coverage
+pnpm-lock.yaml
+packages/database/generated

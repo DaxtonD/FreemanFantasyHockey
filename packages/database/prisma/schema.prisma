@@ -1,0 +1,803 @@
+// Freeman Fantasy Hockey — Prisma schema.
+// This file is the field-level source of truth referenced by docs/03-database-design.md.
+// Design rules (see that doc): Yahoo/provider shape never leaks into this schema; skaters and
+// goalies are modeled as distinct tables; roster membership is temporal; per-league player
+// valuations are NOT stored here (they live in Redis) — only audited snapshots
+// (Recommendation.supportingData, MatchupAnalysis) are persisted.
+
+generator client {
+  provider = "prisma-client-js"
+  // Deliberately outside src/: only .ts sources under src/ get compiled into dist/. Keeping the
+  // generated client as a sibling of both src/ and dist/ means the same relative specifier
+  // ("../generated/client") resolves correctly from src/client.ts (source) and dist/client.js
+  // (compiled output) alike — see docs/03-database-design.md.
+  output = "../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Identity & User Management
+// ---------------------------------------------------------------------------
+
+model User {
+  id          String   @id @default(cuid())
+  email       String   @unique
+  displayName String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  yahooAccount             YahooAccount?
+  aiSettings                AiSettings?
+  notificationPreferences NotificationPreference[]
+  pushSubscriptions        PushSubscription[]
+  managers                  Manager[]
+  recommendations           Recommendation[]
+  notifications             NotificationRecord[]
+
+  @@map("users")
+}
+
+enum NotificationAlertType {
+  INJURY
+  LINE_CHANGE
+  PROMOTION_DEMOTION
+  WAIVER_RECOMMENDATION
+  GOALIE_CONFIRMATION
+  DRAFT_REMINDER
+  MATCHUP_ALERT
+  AI_INSIGHT
+}
+
+enum NotificationChannel {
+  PUSH
+  IN_APP
+  EMAIL
+}
+
+model NotificationPreference {
+  id        String                @id @default(cuid())
+  userId    String
+  user      User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  alertType NotificationAlertType
+  channel   NotificationChannel
+  enabled   Boolean               @default(true)
+
+  @@unique([userId, alertType, channel])
+  @@map("notification_preferences")
+}
+
+enum AiProviderKind {
+  OLLAMA
+  CLOUD
+}
+
+enum AiVerbosity {
+  CONCISE
+  STANDARD
+  DETAILED
+}
+
+model AiSettings {
+  userId           String         @id
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  providerOverride AiProviderKind?
+  verbosity        AiVerbosity    @default(STANDARD)
+
+  @@map("ai_settings")
+}
+
+model PushSubscription {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  endpoint   String   @unique
+  p256dhKey  String
+  authKey    String
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@map("push_subscriptions")
+}
+
+// ---------------------------------------------------------------------------
+// Yahoo Fantasy Integration — anti-corruption boundary, see docs/08-data-ingestion-architecture.md
+// ---------------------------------------------------------------------------
+
+enum FantasyProvider {
+  YAHOO
+}
+
+model YahooAccount {
+  id                    String   @id @default(cuid())
+  userId                String   @unique
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  yahooGuid             String   @unique
+  encryptedAccessToken  String
+  encryptedRefreshToken String
+  tokenExpiresAt        DateTime
+  scopes                String[]
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@map("yahoo_accounts")
+}
+
+model YahooLeagueLink {
+  id                String    @id @default(cuid())
+  leagueId          String    @unique
+  league            League    @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  provider          FantasyProvider @default(YAHOO)
+  externalLeagueKey String
+  lastSyncedAt      DateTime?
+
+  @@unique([provider, externalLeagueKey])
+  @@map("yahoo_league_links")
+}
+
+model YahooSyncCursor {
+  leagueId  String   @id
+  cursor    String?
+  updatedAt DateTime @updatedAt
+
+  @@map("yahoo_sync_cursors")
+}
+
+// ---------------------------------------------------------------------------
+// NHL Historical Data Platform — provider-agnostic, see docs/02-domain-model.md
+// ---------------------------------------------------------------------------
+
+model NhlTeam {
+  id           String @id @default(cuid())
+  externalId   String @unique
+  abbreviation String @unique
+  name         String
+  conference   String
+  division     String
+
+  players        NhlPlayer[]
+  homeGames      Game[]              @relation("HomeTeam")
+  awayGames      Game[]              @relation("AwayTeam")
+  skaterSeasons  SkaterSeasonStats[]
+  goalieSeasons  GoalieSeasonStats[]
+
+  @@map("nhl_teams")
+}
+
+enum PrimaryPosition {
+  C
+  LW
+  RW
+  D
+  G
+}
+
+enum ShootsCatches {
+  L
+  R
+}
+
+model NhlPlayer {
+  id               String           @id @default(cuid())
+  externalId       String           @unique
+  fullName         String
+  birthDate        DateTime?
+  nationality      String?
+  shootsCatches    ShootsCatches?
+  primaryPosition  PrimaryPosition
+  currentNhlTeamId String?
+  currentNhlTeam   NhlTeam?         @relation(fields: [currentNhlTeamId], references: [id])
+
+  player           Player?
+  skaterGameLogs   SkaterGameLog[]
+  goalieGameLogs   GoalieGameLog[]
+  skaterSeasons    SkaterSeasonStats[]
+  goalieSeasons    GoalieSeasonStats[]
+
+  @@index([currentNhlTeamId])
+  @@map("nhl_players")
+}
+
+enum GameStatus {
+  SCHEDULED
+  IN_PROGRESS
+  FINAL
+  POSTPONED
+}
+
+model Game {
+  id           String     @id @default(cuid())
+  externalId   String     @unique
+  season       String
+  gameDate     DateTime
+  homeTeamId   String
+  homeTeam     NhlTeam    @relation("HomeTeam", fields: [homeTeamId], references: [id])
+  awayTeamId   String
+  awayTeam     NhlTeam    @relation("AwayTeam", fields: [awayTeamId], references: [id])
+  homeScore    Int?
+  awayScore    Int?
+  status       GameStatus @default(SCHEDULED)
+
+  skaterGameLogs SkaterGameLog[]
+  goalieGameLogs GoalieGameLog[]
+
+  @@index([season])
+  @@map("games")
+}
+
+model SkaterGameLog {
+  id               String    @id @default(cuid())
+  nhlPlayerId      String
+  nhlPlayer        NhlPlayer @relation(fields: [nhlPlayerId], references: [id], onDelete: Cascade)
+  gameId           String
+  game             Game      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  season           String
+  gamesPlayed      Int       @default(1)
+  goals            Int       @default(0)
+  assists          Int       @default(0)
+  shots            Int       @default(0)
+  hits             Int       @default(0)
+  blockedShots     Int       @default(0)
+  penaltyMinutes   Int       @default(0)
+  powerPlayPoints  Int       @default(0)
+  shortHandedPoints Int      @default(0)
+  timeOnIceSeconds Int       @default(0)
+  plusMinus        Int       @default(0)
+  faceoffWins      Int       @default(0)
+  faceoffLosses    Int       @default(0)
+
+  @@unique([nhlPlayerId, gameId])
+  @@index([season])
+  @@map("skater_game_logs")
+}
+
+model GoalieGameLog {
+  id               String    @id @default(cuid())
+  nhlPlayerId      String
+  nhlPlayer        NhlPlayer @relation(fields: [nhlPlayerId], references: [id], onDelete: Cascade)
+  gameId           String
+  game             Game      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  season           String
+  gamesPlayed      Int       @default(1)
+  gamesStarted     Int       @default(0)
+  wins             Int       @default(0)
+  losses           Int       @default(0)
+  overtimeLosses   Int       @default(0)
+  shotsAgainst     Int       @default(0)
+  saves            Int       @default(0)
+  goalsAgainst     Int       @default(0)
+  shutouts         Int       @default(0)
+  timeOnIceSeconds Int       @default(0)
+
+  @@unique([nhlPlayerId, gameId])
+  @@index([season])
+  @@map("goalie_game_logs")
+}
+
+model SkaterSeasonStats {
+  id               String    @id @default(cuid())
+  nhlPlayerId      String
+  nhlPlayer        NhlPlayer @relation(fields: [nhlPlayerId], references: [id], onDelete: Cascade)
+  nhlTeamId        String
+  nhlTeam          NhlTeam   @relation(fields: [nhlTeamId], references: [id])
+  season           String
+  gamesPlayed      Int       @default(0)
+  goals            Int       @default(0)
+  assists          Int       @default(0)
+  shots            Int       @default(0)
+  hits             Int       @default(0)
+  blockedShots     Int       @default(0)
+  penaltyMinutes   Int       @default(0)
+  powerPlayPoints  Int       @default(0)
+  shortHandedPoints Int      @default(0)
+  timeOnIceSeconds Int       @default(0)
+  plusMinus        Int       @default(0)
+  faceoffWins      Int       @default(0)
+  faceoffLosses    Int       @default(0)
+
+  @@unique([nhlPlayerId, nhlTeamId, season])
+  @@index([season])
+  @@map("skater_season_stats")
+}
+
+model GoalieSeasonStats {
+  id               String    @id @default(cuid())
+  nhlPlayerId      String
+  nhlPlayer        NhlPlayer @relation(fields: [nhlPlayerId], references: [id], onDelete: Cascade)
+  nhlTeamId        String
+  nhlTeam          NhlTeam   @relation(fields: [nhlTeamId], references: [id])
+  season           String
+  gamesPlayed      Int       @default(0)
+  gamesStarted     Int       @default(0)
+  wins             Int       @default(0)
+  losses           Int       @default(0)
+  overtimeLosses   Int       @default(0)
+  shotsAgainst     Int       @default(0)
+  saves            Int       @default(0)
+  goalsAgainst     Int       @default(0)
+  shutouts         Int       @default(0)
+  timeOnIceSeconds Int       @default(0)
+
+  @@unique([nhlPlayerId, nhlTeamId, season])
+  @@index([season])
+  @@map("goalie_season_stats")
+}
+
+// ---------------------------------------------------------------------------
+// Fantasy League Core
+// ---------------------------------------------------------------------------
+
+enum ScoringFormat {
+  HEAD_TO_HEAD_CATEGORIES
+  HEAD_TO_HEAD_POINTS
+  ROTISSERIE
+}
+
+model League {
+  id                   String        @id @default(cuid())
+  provider             FantasyProvider
+  name                 String
+  season               String
+  scoringFormat        ScoringFormat
+  isKeeperLeague        Boolean       @default(false)
+  currentScoringPeriod Int?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  yahooLink          YahooLeagueLink?
+  scoringCategories  LeagueScoringCategory[]
+  rosterSlotRules    RosterSlotRule[]
+  teams              Team[]
+  managers           Manager[]
+  transactions       Transaction[]
+  draft              Draft?
+  keeperRule          KeeperRule?
+  keeperSelections   KeeperSelection[]
+  matchups           Matchup[]
+  recommendations    Recommendation[]
+
+  @@map("leagues")
+}
+
+model LeagueScoringCategory {
+  id            String  @id @default(cuid())
+  leagueId      String
+  league        League  @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  statKey       String
+  displayName   String
+  appliesTo     PrimaryPositionGroup
+  pointValue    Float?
+  higherIsBetter Boolean @default(true)
+  sortOrder     Int     @default(0)
+
+  @@unique([leagueId, statKey])
+  @@map("league_scoring_categories")
+}
+
+enum PrimaryPositionGroup {
+  SKATER
+  GOALIE
+}
+
+enum RosterPosition {
+  C
+  LW
+  RW
+  D
+  G
+  UTIL
+  BN
+  IR
+}
+
+model RosterSlotRule {
+  id               String         @id @default(cuid())
+  leagueId         String
+  league           League         @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  position         RosterPosition
+  count            Int
+  isBench          Boolean        @default(false)
+  isInjuredReserve Boolean        @default(false)
+
+  @@unique([leagueId, position])
+  @@map("roster_slot_rules")
+}
+
+model Manager {
+  id                 String  @id @default(cuid())
+  leagueId           String
+  league             League  @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  userId             String?
+  user               User?   @relation(fields: [userId], references: [id])
+  externalManagerKey String
+  displayName        String
+
+  teams Team[]
+
+  @@unique([leagueId, externalManagerKey])
+  @@map("managers")
+}
+
+model Team {
+  id              String   @id @default(cuid())
+  leagueId        String
+  league          League   @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  managerId       String
+  manager         Manager  @relation(fields: [managerId], references: [id], onDelete: Cascade)
+  externalTeamKey String
+  name            String
+
+  rosterEntries     RosterEntry[]
+  homeMatchups      Matchup[]        @relation("HomeTeam")
+  awayMatchups      Matchup[]        @relation("AwayTeam")
+  draftPicks        DraftPick[]
+  keeperSelections  KeeperSelection[]
+  recommendations   Recommendation[]
+
+  @@unique([leagueId, externalTeamKey])
+  @@map("teams")
+}
+
+/// Temporal roster membership — see docs/03-database-design.md ("Roster membership is temporal").
+model RosterEntry {
+  id       String         @id @default(cuid())
+  teamId   String
+  team     Team           @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  playerId String
+  player   Player         @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  slot     RosterPosition
+  start    DateTime
+  end      DateTime?
+
+  @@index([teamId, end])
+  @@index([playerId, end])
+  @@map("roster_entries")
+}
+
+enum TransactionType {
+  ADD
+  DROP
+  TRADE
+  WAIVER_CLAIM
+}
+
+model Transaction {
+  id            String          @id @default(cuid())
+  leagueId      String
+  league        League          @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  type          TransactionType
+  teamId        String
+  playerId      String
+  relatedTeamId String?
+  occurredAt    DateTime
+
+  @@index([leagueId, occurredAt])
+  @@map("transactions")
+}
+
+// ---------------------------------------------------------------------------
+// Player Intelligence System
+// ---------------------------------------------------------------------------
+
+enum PlayerStatus {
+  ACTIVE
+  INJURED
+  IR
+  OUT
+  MINORS
+  SUSPENDED
+}
+
+/// Fantasy-context view of a player, distinct from NhlPlayer — see docs/02-domain-model.md.
+model Player {
+  id                       String          @id @default(cuid())
+  nhlPlayerId              String          @unique
+  nhlPlayer                NhlPlayer       @relation(fields: [nhlPlayerId], references: [id], onDelete: Cascade)
+  fantasyEligiblePositions RosterPosition[]
+  status                   PlayerStatus    @default(ACTIVE)
+  lineNumber               Int?
+  powerPlayUnit            Int?
+  recentAverageToiSeconds  Int?
+  updatedAt                DateTime        @updatedAt
+
+  rosterEntries    RosterEntry[]
+  draftPicks       DraftPick[]
+  keeperSelections KeeperSelection[]
+  projections      Projection[]
+
+  @@map("players")
+}
+
+// ---------------------------------------------------------------------------
+// Draft Assistant Engine
+// ---------------------------------------------------------------------------
+
+enum DraftType {
+  SNAKE
+  AUCTION
+  KEEPER_SNAKE
+}
+
+enum DraftStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETE
+}
+
+model Draft {
+  id          String      @id @default(cuid())
+  leagueId    String      @unique
+  league      League      @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  type        DraftType
+  status      DraftStatus @default(SCHEDULED)
+  scheduledAt DateTime
+
+  picks DraftPick[]
+
+  @@map("drafts")
+}
+
+model DraftPick {
+  id           String    @id @default(cuid())
+  draftId      String
+  draft        Draft     @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  pickNumber   Int
+  round        Int
+  teamId       String
+  team         Team      @relation(fields: [teamId], references: [id])
+  playerId     String?
+  player       Player?   @relation(fields: [playerId], references: [id])
+  isKeeperPick Boolean   @default(false)
+  madeAt       DateTime?
+
+  @@unique([draftId, pickNumber])
+  @@map("draft_picks")
+}
+
+// ---------------------------------------------------------------------------
+// Keeper League Intelligence
+// ---------------------------------------------------------------------------
+
+enum KeeperCostFormula {
+  ROUND_PENALTY
+  FLAT_AUCTION_VALUE
+  PREVIOUS_ROUND
+}
+
+model KeeperRule {
+  leagueId     String            @id
+  league       League            @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  maxKeepers   Int
+  costFormula  KeeperCostFormula
+
+  @@map("keeper_rules")
+}
+
+model KeeperSelection {
+  id                 String  @id @default(cuid())
+  leagueId           String
+  league             League  @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  season             String
+  teamId             String
+  team               Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  playerId           String
+  player              Player  @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  cost               Float?
+  previousDraftRound Int?
+
+  @@unique([leagueId, season, playerId])
+  @@map("keeper_selections")
+}
+
+// ---------------------------------------------------------------------------
+// Projection Engine — league-agnostic, see docs/03-database-design.md
+// ---------------------------------------------------------------------------
+
+enum ProjectionHorizon {
+  NEXT_GAME
+  WEEK
+  REST_OF_SEASON
+  DRAFT_YEAR
+}
+
+model Projection {
+  id              String            @id @default(cuid())
+  playerId        String
+  player          Player            @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  season          String
+  horizon         ProjectionHorizon
+  periodStart     DateTime
+  periodEnd       DateTime?
+  statLine        Json
+  confidenceValue Float
+  confidenceBasis String
+  explanationData Json
+  modelVersion    String
+  createdAt       DateTime          @default(now())
+
+  @@index([playerId, season, horizon])
+  @@map("projections")
+}
+
+// ---------------------------------------------------------------------------
+// Matchup Intelligence Engine
+// ---------------------------------------------------------------------------
+
+enum MatchupStatus {
+  UPCOMING
+  IN_PROGRESS
+  FINAL
+}
+
+model Matchup {
+  id             String        @id @default(cuid())
+  leagueId       String
+  league         League        @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  teamId         String
+  team           Team          @relation("HomeTeam", fields: [teamId], references: [id])
+  opponentTeamId String
+  opponentTeam   Team          @relation("AwayTeam", fields: [opponentTeamId], references: [id])
+  scoringPeriod  Int
+  startDate      DateTime
+  endDate        DateTime
+  status         MatchupStatus @default(UPCOMING)
+
+  analysis MatchupAnalysis?
+
+  @@unique([teamId, opponentTeamId, scoringPeriod])
+  @@index([leagueId, scoringPeriod])
+  @@map("matchups")
+}
+
+model MatchupAnalysis {
+  id                          String   @id @default(cuid())
+  matchupId                   String   @unique
+  matchup                     Matchup  @relation(fields: [matchupId], references: [id], onDelete: Cascade)
+  categoryProbabilities       Json
+  overallWinProbability       Float
+  scheduleAdvantageGamesDelta Int      @default(0)
+  modelVersion                String
+  generatedAt                 DateTime @default(now())
+
+  @@map("matchup_analyses")
+}
+
+// ---------------------------------------------------------------------------
+// Recommendation Engine
+// ---------------------------------------------------------------------------
+
+enum RecommendationType {
+  DRAFT_PICK
+  WAIVER_ADD
+  STREAMER
+  SIT_START
+  TRADE
+  KEEPER
+}
+
+enum RecommendationStatus {
+  PENDING
+  ACCEPTED
+  DISMISSED
+  EXPIRED
+}
+
+/// Every recommendation stores the recommendation, supporting data, confidence, expected
+/// impact, and a timestamp — a stated non-negotiable, see docs/02-domain-model.md.
+model Recommendation {
+  id              String                @id @default(cuid())
+  userId          String
+  user            User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  leagueId        String
+  league          League                @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  teamId          String?
+  team            Team?                 @relation(fields: [teamId], references: [id])
+  type            RecommendationType
+  payload         Json
+  supportingData  Json
+  confidenceValue Float
+  confidenceBasis String
+  expectedImpact  Json
+  status          RecommendationStatus  @default(PENDING)
+  createdAt       DateTime              @default(now())
+
+  aiExplanations AiExplanation[]
+
+  @@index([userId, leagueId, status])
+  @@map("recommendations")
+}
+
+// ---------------------------------------------------------------------------
+// AI — explanations only, never the source of a number (docs/07-ai-architecture.md)
+// ---------------------------------------------------------------------------
+
+enum ExplanationSubjectType {
+  RECOMMENDATION
+  PROJECTION
+  KEEPER_DECISION
+  DRAFT_PICK
+  MATCHUP
+}
+
+model AiExplanation {
+  id               String                 @id @default(cuid())
+  subjectType      ExplanationSubjectType
+  subjectId        String
+  recommendationId String?
+  recommendation   Recommendation?        @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+  prompt           String
+  response         String
+  provider         String
+  model            String
+  createdAt        DateTime               @default(now())
+
+  @@index([subjectType, subjectId])
+  @@map("ai_explanations")
+}
+
+// ---------------------------------------------------------------------------
+// Real-Time Event System & Notifications
+// ---------------------------------------------------------------------------
+
+model DomainEventLog {
+  id         String   @id @default(cuid())
+  leagueId   String
+  type       String
+  payload    Json
+  occurredAt DateTime @default(now())
+
+  @@index([leagueId, occurredAt])
+  @@map("domain_event_log")
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  READ
+}
+
+model NotificationRecord {
+  id      String                @id @default(cuid())
+  userId  String
+  user    User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type    NotificationAlertType
+  channel NotificationChannel
+  title   String
+  body    String
+  data    Json
+  status  NotificationStatus    @default(PENDING)
+  createdAt DateTime            @default(now())
+  sentAt    DateTime?
+  readAt    DateTime?
+
+  @@index([userId, status])
+  @@map("notification_records")
+}
+
+// ---------------------------------------------------------------------------
+// Operations — worker execution history, see docs/09-background-workers.md
+// ---------------------------------------------------------------------------
+
+enum JobStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+model JobRun {
+  id          String    @id @default(cuid())
+  workerName  String
+  queueName   String
+  jobId       String
+  status      JobStatus @default(RUNNING)
+  startedAt   DateTime  @default(now())
+  finishedAt  DateTime?
+  error       String?
+
+  @@index([workerName, queueName, startedAt])
+  @@map("job_runs")
+}

@@ -1,0 +1,166 @@
+# Full self-hostable stack — Postgres, Redis, (optional) Ollama, the NestJS API, the Angular PWA
+# (served via nginx, which also reverse-proxies /api and /socket.io to the api container so only
+# one port needs to be fronted by your own reverse proxy), and all three workers. Built from the
+# Dockerfiles in this directory. See docs/10-self-hosting-deployment.md for Unraid volume-mapping
+# guidance, resource sizing, and backup notes.
+#
+# Run from the repository root:
+#   docker compose -f docker/docker-compose.selfhost.yml up -d --build
+
+name: freeman-hockey
+
+x-database-url: &database-url postgresql://${POSTGRES_USER:-freeman}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-freeman_hockey}
+x-redis-url: &redis-url redis://redis:6379
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-freeman}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-freeman_hockey}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-freeman}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Optional — point OLLAMA_BASE_URL at an Ollama instance you already run elsewhere (e.g. a
+  # GPU-equipped box) instead of enabling this profile. See docs/07-ai-architecture.md.
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    profiles: ['ollama']
+    ports:
+      - '${OLLAMA_PORT:-11434}:11434'
+    volumes:
+      - ollama-data:/root/.ollama
+
+  # Runs `prisma migrate deploy` once against Postgres, then exits. Every other service waits on
+  # it completing successfully before starting.
+  migrate:
+    build:
+      context: ..
+      dockerfile: docker/api.Dockerfile
+      target: build
+    command: ['pnpm', '--filter', '@freeman/database', 'run', 'migrate:deploy']
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/api.Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      API_PORT: 3000
+      DATABASE_URL: *database-url
+      REDIS_URL: *redis-url
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be set in .env}
+      TOKEN_ENCRYPTION_KEY: ${TOKEN_ENCRYPTION_KEY:?TOKEN_ENCRYPTION_KEY must be set in .env}
+    ports:
+      - '${API_PORT:-3000}:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: ..
+      dockerfile: docker/web.Dockerfile
+    restart: unless-stopped
+    ports:
+      - '${WEB_PORT:-4200}:8080'
+    depends_on:
+      - api
+
+  worker-yahoo-sync:
+    build:
+      context: ..
+      dockerfile: docker/worker.Dockerfile
+      args:
+        WORKER_PKG: '@freeman/worker-yahoo-sync'
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: *redis-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker-projections:
+    build:
+      context: ..
+      dockerfile: docker/worker.Dockerfile
+      args:
+        WORKER_PKG: '@freeman/worker-projections'
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: *redis-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  worker-notifications:
+    build:
+      context: ..
+      dockerfile: docker/worker.Dockerfile
+      args:
+        WORKER_PKG: '@freeman/worker-notifications'
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: *database-url
+      REDIS_URL: *redis-url
+      AI_PROVIDER: ${AI_PROVIDER:-ollama}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.1:8b}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:?VAPID_PUBLIC_KEY must be set in .env}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:?VAPID_PRIVATE_KEY must be set in .env}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:?VAPID_SUBJECT must be set in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-data:
+  redis-data:
+  ollama-data:

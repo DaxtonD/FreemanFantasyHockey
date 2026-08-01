@@ -1,0 +1,12 @@
+**/node_modules
+**/dist
+**/build
+**/.angular
+**/.turbo
+**/coverage
+**/out-tsc
+packages/database/generated
+.git
+.env
+*.log
+.vscode

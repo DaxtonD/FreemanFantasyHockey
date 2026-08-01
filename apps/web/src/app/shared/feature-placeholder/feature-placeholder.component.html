@@ -1,0 +1,11 @@
+<mat-card class="placeholder-card" appearance="outlined">
+  <mat-card-header>
+    <mat-card-title>{{ title() }}</mat-card-title>
+    @if (roadmapPhase(); as phase) {
+      <mat-card-subtitle>{{ phase }}</mat-card-subtitle>
+    }
+  </mat-card-header>
+  <mat-card-content>
+    <p>{{ description() }}</p>
+  </mat-card-content>
+</mat-card>

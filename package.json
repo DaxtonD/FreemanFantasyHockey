@@ -1,0 +1,40 @@
+{
+  "name": "freeman-fantasy-hockey",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Freeman Fantasy Hockey - an intelligent, personalized fantasy hockey management platform.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "lint": "turbo run lint",
+    "lint:fix": "turbo run lint -- --fix",
+    "format": "prettier --write \"**/*.{ts,tsx,js,json,md,yml,yaml,html,scss}\" --ignore-path .gitignore",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,json,md,yml,yaml,html,scss}\" --ignore-path .gitignore",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "clean": "turbo run clean && rimraf node_modules",
+    "db:generate": "pnpm --filter @freeman/database run generate",
+    "db:migrate": "pnpm --filter @freeman/database run migrate",
+    "db:studio": "pnpm --filter @freeman/database run studio",
+    "docker:up": "docker compose -f docker/docker-compose.yml up -d",
+    "docker:down": "docker compose -f docker/docker-compose.yml down",
+    "selfhost:up": "docker compose -f docker/docker-compose.selfhost.yml up -d --build",
+    "selfhost:down": "docker compose -f docker/docker-compose.selfhost.yml down",
+    "prepare": "node -e \"try{require('husky')}catch(e){}\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.17.0",
+    "eslint": "^9.17.0",
+    "eslint-config-prettier": "^9.1.0",
+    "prettier": "^3.4.2",
+    "rimraf": "^6.0.1",
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.18.0"
+  }
+}

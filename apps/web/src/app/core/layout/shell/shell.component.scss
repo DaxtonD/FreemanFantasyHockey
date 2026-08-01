@@ -1,0 +1,24 @@
+.shell-container {
+  height: 100vh;
+}
+
+.shell-nav {
+  width: 240px;
+}
+
+.shell-title {
+  font-weight: 500;
+  margin-left: 0.5rem;
+}
+
+.shell-spacer {
+  flex: 1 1 auto;
+}
+
+.shell-content {
+  padding: 1rem;
+}
+
+.active-link {
+  --mat-list-active-indicator-color: var(--mat-sys-secondary-container);
+}
